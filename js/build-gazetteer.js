@@ -396,7 +396,11 @@ const getWikidataContinent = (id) =>
 const getWikidataRegion = (id) =>
   getWikidataPlace(
     id,
-    ["wd:Q618123"], // geographical feature
+    [
+      "wd:Q618123", // geographical feature
+      // since late 2026 many regions no longer descend from Q618123
+      "wd:Q82794", // region
+    ],
   );
 
 const getWikidataEnglishCounty = (id) =>
