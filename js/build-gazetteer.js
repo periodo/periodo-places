@@ -296,47 +296,60 @@ const COMMONS_QS = {
   origin: "*",
 };
 
-const addGeometryFromWikimediaCommons = (place) =>
-  new Promise((resolve, _) => {
-    if (R.has("geoshape", place)) {
-      // geoshape IDs are form-encoded (e.g. Data:French+Polynesia.map)
-      const titles = `Data:${decodeURIComponent(
-        place.geoshape.id.split("/Data:").pop().replace(/\+/g, " "),
-      )}`;
-      get("https://commons.wikimedia.org/w/api.php", {
-        titles,
-        ...COMMONS_QS,
-      })
-        .then((response) => response.json())
-        .then((o) => {
-          let geo = null;
-          for (const [_, v] of Object.entries(o.query.pages)) {
-            geo = JSON.parse(v.revisions[0].slots.main["*"]);
-            break;
-          }
-          if (geo && geo.data && R.not(R.isEmpty(geo.data.features || []))) {
-            resolve(
-              R.assoc(
-                "geometry",
-                {
-                  type: "GeometryCollection",
-                  geometries: [convexHull(geo.data.features[0].geometry)],
-                },
-                place,
-              ),
-            );
-          } else {
-            resolve(place);
-          }
-        })
-        .catch((e) => {
-          console.error(e);
-          resolve(place);
-        });
-    } else {
-      resolve(place);
-    }
+const getGeoshape = async (id) => {
+  // geoshape IDs are form-encoded (e.g. Data:French+Polynesia.map)
+  const titles = `Data:${decodeURIComponent(
+    id.split("/Data:").pop().replace(/\+/g, " "),
+  )}`;
+  const response = await get("https://commons.wikimedia.org/w/api.php", {
+    titles,
+    ...COMMONS_QS,
   });
+  const [page] = Object.values((await response.json()).query.pages);
+  return JSON.parse(page.revisions[0].slots.main["*"]);
+};
+
+const addGeometryFromWikimediaCommons = async (place) => {
+  if (!R.has("geoshape", place)) {
+    return place;
+  }
+  // A place may have several geoshapes. Use the first usable one that has a
+  // CC0 license, since the gazetteers are CC0. Sort them so that the choice
+  // doesn't depend on the order of the query results.
+  const geoshapes = R.sortBy(R.prop("id"), [place.geoshape].flat());
+  const hasAlternatives = geoshapes.length > 1;
+
+  for (const geoshape of geoshapes) {
+    try {
+      const geo = await getGeoshape(geoshape.id);
+      if (hasAlternatives && geo.license !== "CC0-1.0") {
+        continue;
+      }
+      if (R.isEmpty(geo.data?.features || [])) {
+        continue;
+      }
+      return {
+        ...place,
+        geoshape,
+        geometry: {
+          type: "GeometryCollection",
+          geometries: [convexHull(geo.data.features[0].geometry)],
+        },
+      };
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  if (hasAlternatives) {
+    console.error(
+      `No usable CC0 geoshape for <${place.id}>: ` +
+        R.join(", ", R.pluck("id", geoshapes)),
+    );
+    return R.dissoc("geoshape", place);
+  }
+  return place;
+};
 
 const getWikidataPlace = (id = null, types = [], constraints = []) =>
   new Promise((resolve, reject) =>
